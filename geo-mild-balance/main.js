@@ -37,15 +37,16 @@ const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.1, 10
 
 // ---------- camera presets + post ----------
 const PRESETS = {
-  front: { orbit: 0, tilt: -2, roll: 0, zoom: 1, lens: 40, aim: 1.28, blur: 0.15, focus: 'centre' },
-  video: { orbit: 12, tilt: -22, roll: -14, zoom: 0.4, lens: 75, aim: 0.9, blur: 0.6, focus: 'centre' },
-  donut: { orbit: 75, tilt: -2, roll: 0, zoom: 0.32, lens: 110, aim: 1.1, blur: 1.2, focus: 'donut' },
+  front: { side: 0, orbit: 0, tilt: -2, roll: 0, zoom: 1, lens: 40, aim: 1.28, blur: 0.15, focus: 'centre' },
+  video: { side: 0, orbit: 12, tilt: -22, roll: -14, zoom: 0.4, lens: 75, aim: 0.9, blur: 0.6, focus: 'centre' },
+  donut: { side: 0, orbit: 75, tilt: -2, roll: 0, zoom: 0.32, lens: 110, aim: 1.1, blur: 1.2, focus: 'donut' },
+  roll: { side: 2.9, orbit: 55, tilt: 6, roll: -6, zoom: 0.4, lens: 55, aim: 1.1, blur: 3, focus: 'donut' },
 };
 const CAM = { ...PRESETS.front };
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bokeh = new BokehPass(scene, camera, { focus: 14, aperture: 0, maxblur: 0.02 });
+const bokeh = new BokehPass(scene, camera, { focus: 14, aperture: 0, maxblur: 0.03 });
 composer.addPass(bokeh);
 composer.addPass(new OutputPass());
 
@@ -204,10 +205,13 @@ mesh(new RoundedBoxGeometry(PL.w, PL.h, PL.d, 6, 0.05), M.white, pC2.g, [0, PL.h
 
 // right stack: concrete ring, hourglass, squiggle
 const XR = 3.08, TR = 0.55, TT = 0.18;
-const pR0 = pivot(rig, [XR, TOP, 0], 50, 2.8, 0.35);           // donut rocks on its contact point
-const donut = mesh(new THREE.TorusGeometry(TR, TT, 48, 128), M.concrete, pR0.g, [0, TR + TT, 0]);
-const pR1 = pivot(pR0.g, [0, (TR + TT) * 2, 0], 55, 3.5, 0.4, pR0);
-const HG = [[0, 0], [0.34, 0], [0.345, 0.02], [0.34, 0.26], [0.14, 0.62], [0.32, 1.12], [0.31, 1.15], [0, 1.15]]
+// donut rolls along the beam; the hourglass rides upright on top of it
+const carrier = new THREE.Group();
+carrier.position.set(XR, TOP, 0);
+rig.add(carrier);
+const donut = mesh(new THREE.TorusGeometry(TR, TT, 48, 128), M.concrete, carrier, [0, TR + TT, 0]);
+const pR1 = pivot(carrier, [0, (TR + TT) * 2 - 0.03, 0], 70, 5, 0.12);   // seated slightly into the ring
+const HG = [[0, 0], [0.16, 0], [0.27, 0.04], [0.33, 0.1], [0.34, 0.26], [0.14, 0.62], [0.32, 1.12], [0.31, 1.15], [0, 1.15]]
   .map(([x, y]) => new THREE.Vector2(x, y));
 mesh(new THREE.LatheGeometry(HG, 96), M.white, pR1.g);
 const pR2 = pivot(pR1.g, [0, 1.15, 0], 30, 1.6, 0.7, pR1);
@@ -257,7 +261,8 @@ fetch('./assets/geo-mild-wordmark.svg').then(r => r.text()).then(txt => {
   const { paths } = new SVGLoader().parse(txt);
   for (const p of paths) {
     const isGeo = p.userData.style.fill.toUpperCase() === '#ED1C24';
-    const shapes = SVGLoader.createShapes(p).map(smoothShape);
+    const raw = SVGLoader.createShapes(p);
+    const shapes = isGeo ? raw.map(smoothShape) : raw;   // smoothing shrinks small shapes (the i dot), so only the round GEO letters get it
     const depth = isGeo ? 32 : 6;
     const geo = new THREE.ExtrudeGeometry(shapes, {
       depth, curveSegments: 4,
@@ -317,7 +322,8 @@ if (typeof DeviceOrientationEvent !== 'undefined') {
 }
 
 // ---------- simulation ----------
-const S = { th: 0, om: 0, blend: 0 };
+const S = { th: 0, om: 0, blend: 0, x: 0, v: 0 };
+const ROLL = { g: 4.9, k: 3, c: 1.2 };   // rolling accel, pull back to spot, damping
 const BEAM_K = 16, BEAM_C = 3.2;
 
 function idleTarget(t) { return CFG.idleTilt * Math.sin((t / CFG.loop) * Math.PI * 2); }
@@ -329,8 +335,13 @@ function step(dt, t, useInput) {
   const alpha = BEAM_K * (target - S.th) - BEAM_C * S.om;
   S.om += alpha * dt;
   S.th += S.om * dt;
+  // donut: rolls downhill along the beam, gently pulled back to its spot
+  const ax = -ROLL.g * Math.sin(S.th) - ROLL.k * S.x - ROLL.c * S.v;
+  S.v += ax * dt;
+  S.x += S.v * dt;
+  pR1.extra = ax * 0.1;                   // hourglass sways slightly with the donut's acceleration
   for (const p of pivots) {
-    const drive = alpha + (p.parent ? p.parent.acc : 0);
+    const drive = alpha + (p.parent ? p.parent.acc : 0) + (p.extra || 0);
     p.acc = -p.k * p.phi - p.c * p.w - p.gain * drive;
     p.w += p.acc * dt;
     p.phi += p.w * dt;
@@ -339,7 +350,10 @@ function step(dt, t, useInput) {
 
 function apply() {
   rig.rotation.z = S.th;
+  carrier.position.x = XR + S.x;
+  donut.rotation.z = -S.x / (TR + TT);    // roll without slipping
   for (const p of pivots) p.g.rotation.z = p.phi;
+  pR1.g.rotation.z = THREE.MathUtils.clamp(pR1.phi, -0.04, 0.04);   // base disc must stay on the donut
 }
 
 const target = new THREE.Vector3();
@@ -353,9 +367,9 @@ function placeCamera(t, aspect) {
   const dist = fit * CAM.zoom * push;
   const yaw = THREE.MathUtils.degToRad(CAM.orbit) + 0.01 * Math.sin(ph);
   const el = THREE.MathUtils.degToRad(CAM.tilt);
-  target.set(0, CAM.aim, 0);
+  target.set(CAM.side, CAM.aim, 0);
   camera.position.set(
-    Math.sin(yaw) * Math.cos(el) * dist,
+    CAM.side + Math.sin(yaw) * Math.cos(el) * dist,
     CAM.aim + Math.sin(el) * dist,
     Math.cos(yaw) * Math.cos(el) * dist,
   );
@@ -381,12 +395,14 @@ gui.add(CAM, 'roll', -45, 45, 1).name('Roll °');
 gui.add(CAM, 'zoom', 0.2, 1.6, 0.01).name('Zoom');
 gui.add(CAM, 'lens', 18, 135, 1).name('Lens mm');
 gui.add(CAM, 'aim', -1.5, 4, 0.01).name('Aim height');
-gui.add(CAM, 'blur', 0, 2, 0.01).name('Blur');
+gui.add(CAM, 'side', -4, 4, 0.01).name('Aim side');
+gui.add(CAM, 'blur', 0, 4, 0.01).name('Blur');
 gui.add(CAM, 'focus', Object.keys(FOCUS)).name('Focus on');
 const setPreset = k => { Object.assign(CAM, PRESETS[k]); gui.controllersRecursive().forEach(c => c.updateDisplay()); };
 gui.add({ front: () => setPreset('front') }, 'front').name('Front');
 gui.add({ video: () => setPreset('video') }, 'video').name('Video angle');
 gui.add({ donut: () => setPreset('donut') }, 'donut').name('Donut close-up');
+gui.add({ roll: () => setPreset('roll') }, 'roll').name('Donut roll');
 if (innerWidth < 700) gui.close();
 
 function resize() {
@@ -435,6 +451,7 @@ recBtn.onclick = async () => {
   // warm up idle motion so the loop is seamless
   Object.assign(S, { th: 0, om: 0, blend: 0 });
   pivots.forEach(p => Object.assign(p, { phi: 0, w: 0, acc: 0 }));
+  S.x = S.v = 0;
   for (let t = -CFG.loop * 4; t < 0; t += SUB) step(SUB, t, false);
 
   const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: w, height: h }, fastStart: 'in-memory' });
