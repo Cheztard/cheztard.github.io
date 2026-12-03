@@ -37,14 +37,15 @@ const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.1, 10
 
 // ---------- camera presets + post ----------
 const PRESETS = {
-  front: { orbit: 0, tilt: -2, roll: 0, zoom: 1, lens: 40, aim: 1.28, blur: 0.15 },
-  video: { orbit: 12, tilt: -22, roll: -14, zoom: 0.4, lens: 75, aim: 0.9, blur: 0.6 },
+  front: { orbit: 0, tilt: -2, roll: 0, zoom: 1, lens: 40, aim: 1.28, blur: 0.15, focus: 'centre' },
+  video: { orbit: 12, tilt: -22, roll: -14, zoom: 0.4, lens: 75, aim: 0.9, blur: 0.6, focus: 'centre' },
+  donut: { orbit: 75, tilt: -2, roll: 0, zoom: 0.32, lens: 110, aim: 1.1, blur: 1.2, focus: 'donut' },
 };
 const CAM = { ...PRESETS.front };
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bokeh = new BokehPass(scene, camera, { focus: 14, aperture: 0, maxblur: 0.01 });
+const bokeh = new BokehPass(scene, camera, { focus: 14, aperture: 0, maxblur: 0.02 });
 composer.addPass(bokeh);
 composer.addPass(new OutputPass());
 
@@ -203,8 +204,9 @@ mesh(new RoundedBoxGeometry(PL.w, PL.h, PL.d, 6, 0.05), M.white, pC2.g, [0, PL.h
 
 // right stack: concrete ring, hourglass, squiggle
 const XR = 3.08, TR = 0.55, TT = 0.18;
-mesh(new THREE.TorusGeometry(TR, TT, 48, 128), M.concrete, rig, [XR, TOP + TR + TT, 0]);
-const pR1 = pivot(rig, [XR, TOP + (TR + TT) * 2, 0], 55, 3.5, 0.4);
+const pR0 = pivot(rig, [XR, TOP, 0], 50, 2.8, 0.35);           // donut rocks on its contact point
+const donut = mesh(new THREE.TorusGeometry(TR, TT, 48, 128), M.concrete, pR0.g, [0, TR + TT, 0]);
+const pR1 = pivot(pR0.g, [0, (TR + TT) * 2, 0], 55, 3.5, 0.4, pR0);
 const HG = [[0, 0], [0.34, 0], [0.345, 0.02], [0.34, 0.26], [0.14, 0.62], [0.32, 1.12], [0.31, 1.15], [0, 1.15]]
   .map(([x, y]) => new THREE.Vector2(x, y));
 mesh(new THREE.LatheGeometry(HG, 96), M.white, pR1.g);
@@ -221,6 +223,10 @@ const pR2 = pivot(pR1.g, [0, 1.15, 0], 30, 1.6, 0.7, pR1);
   mesh(new THREE.SphereGeometry(RS, 24, 12), M.white, pR2.g, pts[0].toArray());
   mesh(new THREE.SphereGeometry(RS, 24, 12), M.white, pR2.g, pts[60].toArray());
 }
+
+// focus targets for depth of field
+const _v = new THREE.Vector3(), _d = new THREE.Vector3();
+const FOCUS = { centre: null, donut, bowl, 'left stack': pL1.g, plaque: pC2.g };
 
 // ---------- wordmark (from SVG) ----------
 // the SVG is an auto-trace with small bumps; resample + smooth the outlines so the bevel reads clean
@@ -356,8 +362,15 @@ function placeCamera(t, aspect) {
   camera.lookAt(target);
   camera.rotateZ(THREE.MathUtils.degToRad(CAM.roll));
   bokeh.enabled = CAM.blur > 0;
-  bokeh.uniforms.focus.value = dist;
+  bokeh.uniforms.focus.value = focusDistance(dist);
   bokeh.uniforms.aperture.value = CAM.blur * 0.002;
+}
+
+function focusDistance(dist) {
+  const obj = FOCUS[CAM.focus];
+  if (!obj) return dist;
+  obj.getWorldPosition(_v);
+  return _v.sub(camera.position).dot(camera.getWorldDirection(_d));   // depth along view axis
 }
 
 // ---------- slider panel ----------
@@ -368,10 +381,12 @@ gui.add(CAM, 'roll', -45, 45, 1).name('Roll °');
 gui.add(CAM, 'zoom', 0.2, 1.6, 0.01).name('Zoom');
 gui.add(CAM, 'lens', 18, 135, 1).name('Lens mm');
 gui.add(CAM, 'aim', -1.5, 4, 0.01).name('Aim height');
-gui.add(CAM, 'blur', 0, 1, 0.01).name('Blur');
+gui.add(CAM, 'blur', 0, 2, 0.01).name('Blur');
+gui.add(CAM, 'focus', Object.keys(FOCUS)).name('Focus on');
 const setPreset = k => { Object.assign(CAM, PRESETS[k]); gui.controllersRecursive().forEach(c => c.updateDisplay()); };
 gui.add({ front: () => setPreset('front') }, 'front').name('Front');
 gui.add({ video: () => setPreset('video') }, 'video').name('Video angle');
+gui.add({ donut: () => setPreset('donut') }, 'donut').name('Donut close-up');
 if (innerWidth < 700) gui.close();
 
 function resize() {
