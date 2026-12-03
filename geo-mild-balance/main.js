@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import GUI from 'lil-gui';
 
 // ---------- config ----------
 const CFG = {
@@ -29,7 +34,19 @@ scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.5;
 
 const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.1, 100);
-const LOOK = new THREE.Vector3(0, 1.28, 0);
+
+// ---------- camera presets + post ----------
+const PRESETS = {
+  front: { orbit: 0, tilt: -2, roll: 0, zoom: 1, lens: 40, aim: 1.28, blur: 0.15 },
+  video: { orbit: 12, tilt: -22, roll: -14, zoom: 0.4, lens: 75, aim: 0.9, blur: 0.6 },
+};
+const CAM = { ...PRESETS.front };
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bokeh = new BokehPass(scene, camera, { focus: 14, aperture: 0, maxblur: 0.01 });
+composer.addPass(bokeh);
+composer.addPass(new OutputPass());
 
 const key = new THREE.DirectionalLight(0xffffff, 2.6);
 key.position.set(-3, 7, 10);
@@ -106,7 +123,7 @@ const M = {
   speck: new THREE.MeshStandardMaterial({ map: terrazzo('#efefec', 1800, 11, [2, 1]), roughness: 0.8 }),
   concrete: new THREE.MeshStandardMaterial({ map: terrazzo('#dededb', 3500, 19, [3, 1]), roughness: 0.95 }),
   marble: new THREE.MeshStandardMaterial({ map: marble(3), roughness: 0.3 }),
-  frosted: new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.35, transmission: 0.55, thickness: 0.3, ior: 1.4 }),
+  frosted: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, transparent: true, opacity: 0.8 }),
   red: new THREE.MeshStandardMaterial({ color: 0xcc0a12, roughness: 0.38 }),
   ink: new THREE.MeshStandardMaterial({ color: 0x3d3d3d, roughness: 0.55 }),
 };
@@ -259,6 +276,7 @@ let inputTarget = 0, lastInput = -1e9, gyroOn = false;
 const now = () => performance.now() / 1000;
 
 addEventListener('pointermove', e => {
+  if (e.target.closest && e.target.closest('.lil-gui')) return;
   if (gyroOn && e.pointerType !== 'mouse') return;
   const nx = (e.clientX / innerWidth) * 2 - 1;
   inputTarget = -THREE.MathUtils.clamp(nx, -1, 1) * CFG.maxTilt;
@@ -318,19 +336,50 @@ function apply() {
   for (const p of pivots) p.g.rotation.z = p.phi;
 }
 
+const target = new THREE.Vector3();
 function placeCamera(t, aspect) {
+  camera.aspect = aspect;
+  camera.setFocalLength(CAM.lens);                         // updates fov + projection
   const halfV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-  const dist = Math.max(3.6 / halfV, 4.6 / (halfV * aspect));
+  const fit = Math.max(3.6 / halfV, 4.6 / (halfV * aspect));
   const ph = (t / CFG.loop) * Math.PI * 2;
   const push = 1 - 0.025 * (0.5 - 0.5 * Math.cos(ph));   // slow push in / out, loops
-  camera.position.set(0.12 * Math.sin(ph), 0.75, dist * push);
-  camera.lookAt(LOOK);
+  const dist = fit * CAM.zoom * push;
+  const yaw = THREE.MathUtils.degToRad(CAM.orbit) + 0.01 * Math.sin(ph);
+  const el = THREE.MathUtils.degToRad(CAM.tilt);
+  target.set(0, CAM.aim, 0);
+  camera.position.set(
+    Math.sin(yaw) * Math.cos(el) * dist,
+    CAM.aim + Math.sin(el) * dist,
+    Math.cos(yaw) * Math.cos(el) * dist,
+  );
+  camera.lookAt(target);
+  camera.rotateZ(THREE.MathUtils.degToRad(CAM.roll));
+  bokeh.enabled = CAM.blur > 0;
+  bokeh.uniforms.focus.value = dist;
+  bokeh.uniforms.aperture.value = CAM.blur * 0.002;
 }
+
+// ---------- slider panel ----------
+const gui = new GUI({ title: 'Camera' });
+gui.add(CAM, 'orbit', -80, 80, 1).name('Orbit °');
+gui.add(CAM, 'tilt', -40, 40, 1).name('Tilt °');
+gui.add(CAM, 'roll', -45, 45, 1).name('Roll °');
+gui.add(CAM, 'zoom', 0.2, 1.6, 0.01).name('Zoom');
+gui.add(CAM, 'lens', 18, 135, 1).name('Lens mm');
+gui.add(CAM, 'aim', -1.5, 4, 0.01).name('Aim height');
+gui.add(CAM, 'blur', 0, 1, 0.01).name('Blur');
+const setPreset = k => { Object.assign(CAM, PRESETS[k]); gui.controllersRecursive().forEach(c => c.updateDisplay()); };
+gui.add({ front: () => setPreset('front') }, 'front').name('Front');
+gui.add({ video: () => setPreset('video') }, 'video').name('Video angle');
+if (innerWidth < 700) gui.close();
 
 function resize() {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(innerWidth, innerHeight);
 }
 addEventListener('resize', resize);
 
@@ -344,8 +393,8 @@ renderer.setAnimationLoop(() => {
   last = n;
   for (let a = 0; a < dt; a += SUB) { simT += SUB; step(SUB, simT, true); }
   apply();
-  placeCamera(simT, camera.aspect);
-  renderer.render(scene, camera);
+  placeCamera(simT, innerWidth / innerHeight);
+  composer.render();
 });
 
 // ---------- MP4 recording (WebCodecs, frame by frame) ----------
@@ -365,8 +414,8 @@ recBtn.onclick = async () => {
   const prevRatio = renderer.getPixelRatio();
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
+  composer.setPixelRatio(1);
+  composer.setSize(w, h);
 
   // warm up idle motion so the loop is seamless
   Object.assign(S, { th: 0, om: 0, blend: 0 });
@@ -384,7 +433,7 @@ recBtn.onclick = async () => {
     while (t < ft) { step(SUB, t, false); t += SUB; }
     apply();
     placeCamera(ft, w / h);
-    renderer.render(scene, camera);
+    composer.render();
     const vf = new VideoFrame(renderer.domElement, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
     enc.encode(vf, { keyFrame: i % fps === 0 });
     vf.close();
@@ -410,3 +459,4 @@ recBtn.onclick = async () => {
 
 // for headless checks
 window.__ready = true;
+window.__cam = CAM;

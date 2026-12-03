@@ -4,7 +4,9 @@ Real-time Three.js balance sculpture. Static files, no build step.
 
 - **Mouse:** move left/right to tip the beam. After 2.5 s without input it returns to the idle rock.
 - **Phone:** tilt the phone. On iPhone, tap **Enable tilt** once to grant motion access.
-- **Record MP4:** renders the idle loop frame by frame (1920×1080, 24 fps, 4 s, seamless). Chrome / Edge only (WebCodecs).
+- **Camera panel (top right):** orbit, tilt, roll, zoom, lens, aim height, blur. **Front** and **Video angle** presets.
+- **Record MP4:** records from the current camera setting, with the slow push-in on top.
+- **Loop:** renders the idle loop frame by frame (1920×1080, 24 fps, 4 s, seamless). Chrome / Edge only (WebCodecs).
 
 ## Run locally
 
